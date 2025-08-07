@@ -12,7 +12,8 @@ const PROP_KEYS = {
   CURRENT_ANSWER: 'currentAnswer',
   GAME_ACTIVE: 'gameActive',
   IMAGE_FOLDER_ID: 'imageFolderId', // 画像フォルダIDを保存するキー
-  USED_CARD_IDS: 'usedCardIds' // 使用済みのカードIDを記録するキー
+  USED_CARD_IDS: 'usedCardIds', // 使用済みのカードIDを記録するキー
+  ALL_CARDS_CACHE: 'allCardsCache' // 全カードデータをキャッシュするキー
 };
 
 // ウェブアプリのメイン関数
@@ -131,17 +132,80 @@ function getOrCreateImageFolder() {
   return imageFolder;
 }
 
+/**
+ * 配列の要素をランダムにシャッフルします（Fisher-Yatesアルゴリズム）。
+ * @param {Array} array シャッフルする配列。
+ * @returns {Array} シャッフルされた配列。
+ */
+function shuffleArray(array) {
+  for (let i = array.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [array[i], array[j]] = [array[j], array[i]]; // ES6の分割代入を使った要素の交換
+  }
+  return array;
+}
+
+/**
+ * 表示用の取り札を選択する
+ * @param {Array} cardPool - 表示候補となるカードの配列
+ * @param {Object} currentCard - 正解のカードオブジェクト
+ * @returns {Array} 表示するカードの配列（クライアント送信用に整形済み）
+ */
+function selectDisplayCards(cardPool, currentCard) {
+  const MAX_DISPLAY_CARDS = 8;
+
+  // 正解以外のカードのリストを作成
+  const otherCards = cardPool.filter(card => card.imageId !== currentCard.imageId);
+  shuffleArray(otherCards);
+
+  let displayCards;
+  // 表示するカードの総数が上限以下になるように調整
+  const displayCount = Math.min(cardPool.length, MAX_DISPLAY_CARDS);
+
+  if (displayCount > 1) {
+    // ダミーとして表示するカードの枚数を計算
+    const numberOfDummies = displayCount - 1;
+    const dummyCards = otherCards.slice(0, numberOfDummies);
+    displayCards = [currentCard, ...dummyCards];
+  } else {
+    // カードが1枚しかない場合は、そのカードだけを表示
+    displayCards = [currentCard];
+  }
+
+  shuffleArray(displayCards);
+
+  return displayCards.map(card => ({ text: card.tori, imageId: card.imageId, imageUrl: card.toriImageUrl }));
+}
+
 // 新しいゲームを開始
 function startNewGame() {
   const userProperties = PropertiesService.getUserProperties();
   let allCards;
-  try {
-    allCards = getKarutaData();
-  } catch (e) {
-    // スプレッドシートが空の場合、クライアントに特定の情報を返す
-    return { success: false, noCards: true, message: e.message };
+
+  // 1. CacheServiceからカードデータを読み込もうと試みる
+  const cache = CacheService.getUserCache();
+  const cachedCardsStr = cache.get(PROP_KEYS.ALL_CARDS_CACHE);
+  if (cachedCardsStr) {
+    try {
+      allCards = JSON.parse(cachedCardsStr);
+    } catch (e) {
+      // パースに失敗した場合は安全のためにキャッシュを無効化
+      allCards = null;
+    }
   }
-  
+
+  // 2. キャッシュがない、または無効な場合はスプレッドシートから読み込む
+  if (!allCards || allCards.length === 0) {
+    try {
+      allCards = getKarutaData();
+      // 読み込んだデータをキャッシュに保存する（有効期限6時間）
+      cache.put(PROP_KEYS.ALL_CARDS_CACHE, JSON.stringify(all
+    } catch (e) {
+      // スプレッドシートが空の場合、クライアントに特定の情報を返す
+      return { success: false, noCards: true, message: e.message };
+    }
+  }
+
   // 使用済みの札リストを取得
   const usedCardIdsStr = userProperties.getProperty(PROP_KEYS.USED_CARD_IDS) || '[]';
   let usedCardIds;
@@ -175,16 +239,14 @@ function startNewGame() {
     [PROP_KEYS.USED_CARD_IDS]: JSON.stringify(usedCardIds)
   });
   
+  // 表示用の取り札を選択
+  const toriCards = selectDisplayCards(availableCards, currentCard);
+
   return {
     success: true,
     yomi: currentCard.yomi,
     answer: currentCard.tori,
-    // クライアントには、判定用のテキストと画像URLの両方を渡す
-    toriCards: allCards.map(card => ({
-      text: card.tori,
-      imageId: card.imageId,
-      imageUrl: card.toriImageUrl
-    }))
+    toriCards: toriCards
   };
 }
 
@@ -213,36 +275,42 @@ function registerNewKaruta(data) {
     sheet.appendRow([yomi, tori, imageId]);
 
     // 登録成功後、そのカードでゲームを開始する準備をする
+    // まず、以前のゲーム状態を完全にリセットする
     const userProperties = PropertiesService.getUserProperties();
-    
-    // 新規登録時は使用済みリストをリセットし、現在の札を最初の1枚として設定
-    const usedCardIds = [imageId];
+    userProperties.deleteAllProperties();
+
+    // 現在のすべてのカルタデータを取得 (これが新しいゲームのプレイ対象)
+    const allKarutaData = getKarutaData();
+    // 新しく登録したカードを最初の問題として設定する
+    const currentCard = allKarutaData.find(card => card.imageId === imageId);
+
+    // 登録したカードが見つからないという異常事態に備える
+    if (!currentCard) {
+      throw new Error('登録したカードがデータシートに見つかりませんでした。処理を中断します。');
+    }
+
+    // 使用済みリストに最初の札を追加
+    const usedCardIds = [currentCard.imageId];
 
     // 新しい問題とゲームの状態を保存
     userProperties.setProperties({
-      [PROP_KEYS.CURRENT_YOMI]: yomi,
-      [PROP_KEYS.CURRENT_ANSWER]: tori,
+      [PROP_KEYS.CURRENT_YOMI]: currentCard.yomi,
+      [PROP_KEYS.CURRENT_ANSWER]: currentCard.tori,
       [PROP_KEYS.GAME_ACTIVE]: 'true',
       [PROP_KEYS.USED_CARD_IDS]: JSON.stringify(usedCardIds)
     });
 
-    // 現在のすべてのカルタデータを取得して、取り札一覧を作成
-    const allKarutaData = getKarutaData();
-    const toriCards = allKarutaData.map(card => ({
-      text: card.tori,
-      imageId: card.imageId,
-      imageUrl: card.toriImageUrl
-    }));
+    // 表示用の取り札を選択 (プレイ対象は全カード)
+    const toriCards = selectDisplayCards(allKarutaData, currentCard);
 
     return {
       success: true,
       message: '新しいカルタを登録し、ゲームを開始します！',
-      // 新しいゲームを開始するためのデータをクライアントに返す
       newGameData: {
         success: true,
-        yomi: yomi,
-        answer: tori,
-        toriCards: toriCards
+        yomi: currentCard.yomi,
+        answer: currentCard.tori,
+        toriCards: toriCards,
       }
     };
   } catch (e) {

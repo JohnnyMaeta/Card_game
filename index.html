@@ -332,6 +332,19 @@
                 const imageUrls = currentCardLayout.map(card => card.imageUrl);
                 preloadImages(imageUrls)
                     .then(() => {
+                        // 正解のカードが表示されているかチェック
+                        const displayedCards = currentCardLayout.map(card => card.text);
+                        const hasCorrectCard = displayedCards.includes(result.answer);
+                        
+                        if (!hasCorrectCard) {
+                            console.error('正解のカードが表示されていません！');
+                            console.log('正解:', result.answer);
+                            console.log('表示されているカード:', displayedCards);
+                            document.getElementById('message').textContent = 'エラー：正解のカードが表示されていません。ゲームをリセットしてください。';
+                            isProcessing = false;
+                            return;
+                        }
+                        
                         // 保存されたカード配置を使って表示する
                         generateToriCards(currentCardLayout);
                         isProcessing = false;
@@ -434,6 +447,18 @@
         // 取り札クリック処理
         function handleCardClick(clickedCardText, cardImageId, element) {
             if (isProcessing) return;
+            
+            // デバッグ用：正解のカードが表示されているかチェック
+            const displayedCards = currentCardLayout.map(card => card.text);
+            const hasCorrectCard = displayedCards.includes(gameData.answer);
+            
+            if (!hasCorrectCard) {
+                console.error('正解のカードが表示されていません！');
+                console.log('正解:', gameData.answer);
+                console.log('表示されているカード:', displayedCards);
+                document.getElementById('message').textContent = 'エラー：正解のカードが表示されていません。ゲームをリセットしてください。';
+                return;
+            }
             
             // 正解判定をクライアントサイドで即時に行う
             if (clickedCardText === gameData.answer) {
