@@ -54,11 +54,14 @@ function getKarutaData() {
     }
     const data = sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues();
 
-    if (data.length === 0) {
-      throw new Error('スプレッドシートにカルタのデータがありません。');
+    // 空の行をフィルタリング
+    const validData = data.filter(row => row[0] && row[1] && row[2]);
+    
+    if (validData.length === 0) {
+      throw new Error('スプレッドシートに有効なカルタのデータがありません。');
     }
 
-    const mappedData = data.map(row => {
+    const mappedData = validData.map(row => {
       const yomi = row[0];
       const tori = row[1];
       const imageId = row[2];
@@ -152,6 +155,7 @@ function shuffleArray(array) {
  * @returns {Array} 表示するカードの配列（クライアント送信用に整形済み）
  */
 function selectDisplayCards(cardPool, currentCard) {
+  // 画面サイズに応じて表示枚数を調整可能にする
   const MAX_DISPLAY_CARDS = 8;
 
   // 正解以外のカードのリストを作成
@@ -199,7 +203,7 @@ function startNewGame() {
     try {
       allCards = getKarutaData();
       // 読み込んだデータをキャッシュに保存する（有効期限6時間）
-      cache.put(PROP_KEYS.ALL_CARDS_CACHE, JSON.stringify(all
+      cache.put(PROP_KEYS.ALL_CARDS_CACHE, JSON.stringify(allCards), 21600)
     } catch (e) {
       // スプレッドシートが空の場合、クライアントに特定の情報を返す
       return { success: false, noCards: true, message: e.message };
@@ -260,20 +264,31 @@ function resetGame() {
 function registerNewKaruta(data) {
   try {
     const { yomi, tori, file } = data;
+    
+    // 入力値の検証
+    if (!yomi || !tori || !file || !file.base64) {
+      throw new Error('必要な情報が不足しています。');
+    }
 
     // Base64データをデコードしてBlobを作成
-    const decoded = Utilities.base64Decode(file.base64, Utilities.Charset.UTF_8);
-    const blob = Utilities.newBlob(decoded, file.mimeType, `${yomi}.png`);
+    const decoded = Utilities.base64Decode(file.base64);
+    const blob = Utilities.newBlob(decoded, file.mimeType, `${Date.now()}_${yomi}.png`);
 
     // Google Driveに画像を保存
     const imageFolder = getOrCreateImageFolder();
     const savedFile = imageFolder.createFile(blob);
+    // ファイルの共有設定を設定
+    savedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     const imageId = savedFile.getId();
 
     // スプレッドシートに情報を書き込む
     const sheet = getOrCreateSheet();
     sheet.appendRow([yomi, tori, imageId]);
 
+    // キャッシュをクリアして最新のデータを反映させる
+    const cache = CacheService.getUserCache();
+    cache.remove(PROP_KEYS.ALL_CARDS_CACHE);
+    
     // 登録成功後、そのカードでゲームを開始する準備をする
     // まず、以前のゲーム状態を完全にリセットする
     const userProperties = PropertiesService.getUserProperties();

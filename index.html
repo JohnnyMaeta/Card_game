@@ -64,10 +64,43 @@
         
         .tori-grid {
             display: grid;
-            grid-template-columns: repeat(4, 1fr);
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
             gap: 15px;
             max-width: 700px;
             margin: 0 auto;
+        }
+        
+        /* モバイル対応 */
+        @media (max-width: 768px) {
+            .tori-grid {
+                grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
+                gap: 10px;
+            }
+            
+            .container {
+                padding: 15px;
+            }
+            
+            .title {
+                font-size: 1.8em;
+            }
+            
+            .yomi-text {
+                font-size: 1.1em;
+            }
+            
+            .btn {
+                padding: 10px 20px;
+                font-size: 1em;
+                margin: 5px;
+            }
+        }
+        
+        @media (max-width: 480px) {
+            .tori-grid {
+                grid-template-columns: repeat(3, 1fr);
+                gap: 8px;
+            }
         }
         
         .tori-card {
@@ -79,6 +112,8 @@
             cursor: pointer;
             transition: all 0.3s ease;
             aspect-ratio: 3 / 4; /* カードの縦横比を固定 */
+            position: relative;
+            overflow: hidden;
         }
         
         .tori-card:hover {
@@ -99,6 +134,23 @@
             object-fit: cover; /* 画像がカードにフィットするように */
             border-radius: 5px; /* 画像の角を少し丸める */
             display: block;
+            transition: transform 0.3s ease;
+        }
+        
+        .tori-card:hover img {
+            transform: scale(1.05);
+        }
+        
+        /* 画像読み込み中のプレースホルダー */
+        .tori-card.loading {
+            background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
+            background-size: 200% 100%;
+            animation: loading 1.5s infinite;
+        }
+        
+        @keyframes loading {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
         }
 
         .tori-card.correct {
@@ -167,6 +219,27 @@
             font-size: 1.2em;
             margin: 20px 0;
             min-height: 30px;
+            padding: 10px;
+            border-radius: 8px;
+            transition: all 0.3s ease;
+        }
+        
+        .message.success {
+            background-color: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        
+        .message.error {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        
+        .message.info {
+            background-color: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
         }
         
         .loading {
@@ -279,6 +352,8 @@
         let gameTimer = null;
         let startTime = 0;
         let isTeacherMode = false;
+        let retryCount = 0;
+        const MAX_RETRIES = 3;
         
         // ゲーム開始
         function startGame(isAutoNext = false) {
@@ -294,8 +369,20 @@
             document.getElementById('message').textContent = '読み札を準備中...';
             
             google.script.run
-                .withSuccessHandler((result) => onGameStarted(result, isAutoNext))
-                .withFailureHandler(onError)
+                .withSuccessHandler((result) => {
+                    retryCount = 0; // リトライカウントをリセット
+                    onGameStarted(result, isAutoNext);
+                })
+                .withFailureHandler((error) => {
+                    if (retryCount < MAX_RETRIES) {
+                        retryCount++;
+                        console.log(`リトライ ${retryCount}/${MAX_RETRIES}`);
+                        setTimeout(() => startGame(isAutoNext), 1000);
+                    } else {
+                        retryCount = 0;
+                        onError(error);
+                    }
+                })
                 .startNewGame();
         }
         
@@ -328,8 +415,12 @@
                     currentCardLayout = shuffledCards;
                 }
 
-                // 画像のプリロード処理
+                // 画像のプリロード処理（エラーハンドリング強化）
                 const imageUrls = currentCardLayout.map(card => card.imageUrl);
+                const loadingMessage = document.getElementById('message');
+                loadingMessage.textContent = '画像を読み込んでいます...';
+                loadingMessage.className = 'message info';
+                
                 preloadImages(imageUrls)
                     .then(() => {
                         // 正解のカードが表示されているかチェック
@@ -351,7 +442,9 @@
                         if (isAutoNext) {
                             startReading();
                         } else {
-                            document.getElementById('message').textContent = '準備完了！「読み上げ開始」ボタンを押してください。';
+                            const messageEl = document.getElementById('message');
+                            messageEl.textContent = '準備完了！「読み上げ開始」ボタンを押してください。';
+                            messageEl.className = 'message success';
                             document.getElementById('read-aloud-btn').style.display = 'inline-block';
                         }
                     })
@@ -400,14 +493,24 @@
             });
         }
 
-        // 画像をプリロードするヘルパー関数
+        // 画像をプリロードするヘルパー関数（エラーハンドリング改善）
         function preloadImages(urls) {
-            const promises = urls.map(url => {
+            const promises = urls.map((url, index) => {
                 return new Promise((resolve, reject) => {
                     const img = new Image();
                     img.onload = () => resolve(img);
-                    img.onerror = reject;
+                    img.onerror = () => {
+                        console.warn(`画像の読み込みに失敗: ${url}`);
+                        // エラーが発生しても処理を続行
+                        resolve(null);
+                    };
                     img.src = url;
+                    
+                    // タイムアウト設定（10秒）
+                    setTimeout(() => {
+                        console.warn(`画像読み込みタイムアウト: ${url}`);
+                        resolve(null);
+                    }, 10000);
                 });
             });
             return Promise.all(promises);
@@ -470,7 +573,12 @@
                 element.style.cursor = 'default';
                 element.onclick = null;
 
-                document.getElementById('message').textContent = '正解！ 次の問題へ進みます...';
+                const messageEl = document.getElementById('message');
+                messageEl.textContent = '正解！ 次の問題へ進みます...';
+                messageEl.className = 'message success';
+                
+                // 効果音を再生（ブラウザが対応している場合）
+                playSound('correct');
                 
                 // アニメーション(0.5s)が終わった直後にカードを非表示にする
                 setTimeout(() => {
@@ -486,12 +594,18 @@
                 // --- 不正解時の処理 ---
                 isProcessing = true; // アニメーション中のクリックを防止
                 element.classList.add('incorrect');
-                document.getElementById('message').textContent = '不正解！ もう一度挑戦してください。';
+                const messageEl = document.getElementById('message');
+                messageEl.textContent = '不正解！ もう一度挑戦してください。';
+                messageEl.className = 'message error';
+                
+                // 効果音を再生（ブラウザが対応している場合）
+                playSound('incorrect');
                 
                 // 1秒後に不正解表示を消して、再挑戦可能にする
                 setTimeout(() => {
                     element.classList.remove('incorrect');
-                    document.getElementById('message').textContent = '正しい取り札をクリックしてください！';
+                    messageEl.textContent = '正しい取り札をクリックしてください！';
+                    messageEl.className = 'message';
                     isProcessing = false; // 再度クリック可能にする
                 }, 1000);
             }
@@ -627,16 +741,50 @@
             }
         }
 
+        // 効果音を再生する関数
+        function playSound(type) {
+            try {
+                if ('AudioContext' in window || 'webkitAudioContext' in window) {
+                    const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                    const oscillator = audioContext.createOscillator();
+                    const gainNode = audioContext.createGain();
+                    
+                    oscillator.connect(gainNode);
+                    gainNode.connect(audioContext.destination);
+                    
+                    if (type === 'correct') {
+                        oscillator.frequency.value = 523.25; // C5
+                        gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+                        gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.5);
+                    } else {
+                        oscillator.frequency.value = 220; // A3
+                        gainNode.gain.setValueAtTime(0.2, audioContext.currentTime);
+                        gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.3);
+                    }
+                    
+                    oscillator.start(audioContext.currentTime);
+                    oscillator.stop(audioContext.currentTime + 0.5);
+                }
+            } catch (e) {
+                console.log('効果音の再生に失敗しました:', e);
+            }
+        }
+        
         // エラーハンドリング
         function onError(error) {
             console.error('エラー:', error);
-            document.getElementById('message').textContent = 'エラーが発生しました。もう一度お試しください。';
+            const messageEl = document.getElementById('message');
+            messageEl.textContent = 'エラーが発生しました。もう一度お試しください。';
+            messageEl.className = 'message error';
             isProcessing = false;
             document.getElementById('start-btn').style.display = 'inline-block';
             document.getElementById('read-aloud-btn').style.display = 'none';
             document.getElementById('start-btn').disabled = false;
             isRegistering = false;
-            document.getElementById('register-submit-btn').disabled = false;
+            const registerBtn = document.getElementById('register-submit-btn');
+            if (registerBtn) {
+                registerBtn.disabled = false;
+            }
         }
     </script>
 </body>
